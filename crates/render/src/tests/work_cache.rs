@@ -362,3 +362,54 @@ fn only_shared_buffers_are_copied() {
     assert!(w.copied > 0, "the cache holds the layer: it is copied");
     assert_same(&alone, &kept, "the same frame");
 }
+
+/// #4301 S9: a render whose reads are called off (a newer preview frame took its place) stops at
+/// the next layer, and keeps nothing; one that is not called off draws every layer.
+#[test]
+fn a_called_off_render_stops_at_the_next_layer_and_keeps_nothing() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use effectcraft_project::Footage;
+
+    use crate::FootageSource;
+    /// Grey frames; called off once `after` frames were read.
+    struct Source {
+        read: AtomicUsize,
+        after: usize,
+    }
+    impl FootageSource for Source {
+        fn frame(&self, _: ItemId, f: &Footage, _: Tick) -> Option<Arc<Image>> {
+            self.read.fetch_add(1, Ordering::Relaxed);
+            let mut img = Image::new(f.width, f.height);
+            img.data.fill([0.5, 0.5, 0.5, 0.5]);
+            Some(Arc::new(img))
+        }
+        fn called_off(&self) -> bool {
+            self.read.load(Ordering::Relaxed) >= self.after
+        }
+    }
+    let (mut p, cid, comp) = setup();
+    let mut layers = vec![];
+    for i in 0..3 {
+        let f = Footage { path: format!("/f{i}.png"), width: 40, height: 30, has_video: true, frame_rate: FrameRate::FPS_30, ..Default::default() };
+        let item = p.add_item("F", Label::Aqua, None, ItemKind::Footage(f));
+        layers.push(build::layer(&mut p, &comp, "F", LayerSource::Footage { item }, (40, 30), None));
+    }
+    p.comp_mut(cid).unwrap().layers = layers.into();
+    for (after, all) in [(usize::MAX, true), (1, false)] {
+        let src = Source { read: AtomicUsize::new(0), after };
+        let cache = LayerCache::default();
+        let mut r = Renderer::new(&p, &src, RenderOpts::default());
+        r.cache = Some(&cache);
+        r.comp_frame(cid, Tick::ZERO);
+        let read = src.read.load(Ordering::Relaxed);
+        if all {
+            assert_eq!(read, 3, "every layer drawn");
+            assert!(cache.stats().entries > 0, "kept");
+        } else {
+            assert_eq!(read, 1, "stopped at the next layer");
+            assert_eq!(cache.stats().entries, 0, "nothing kept");
+        }
+    }
+}

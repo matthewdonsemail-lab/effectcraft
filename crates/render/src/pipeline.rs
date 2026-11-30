@@ -792,6 +792,14 @@ impl<'a> Renderer<'a> {
             }
         }
         while i < visible.len() {
+            // #4301 S9: a render nobody waits for any more (its reads were called off: a newer
+            // preview frame took its place) stops at the next layer; what it made is not kept
+            // ([`Renderer::cache_to_keep`]) and the caller drops the frame. See Lumit's epochs
+            // (realtime.rs L1-L29); Bergman et al. (SIGGRAPH 1986) on refining only what is
+            // still shown.
+            if self.footage.called_off() {
+                return;
+            }
             if visible[i].is_3d() {
                 let mut j = i;
                 while j < visible.len() && visible[j].is_3d() {
@@ -1204,7 +1212,10 @@ impl<'a> Renderer<'a> {
                 return b.img.clone();
             }
             let img = render(sub);
-            m.put(frame, Arc::new(Buf { img: img.clone(), offset: [0.0; 2], scale: bs }));
+            // (a nested comp stopped early, #4301 S9, is not kept for the frame's other users)
+            if !self.footage.called_off() {
+                m.put(frame, Arc::new(Buf { img: img.clone(), offset: [0.0; 2], scale: bs }));
+            }
             return img;
         }
         render(sub)
